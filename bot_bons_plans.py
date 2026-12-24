@@ -26,6 +26,8 @@ import requests
 FEEDS = [
     "https://www.dealabs.com/rss/nouveaux",
     "https://www.dealabs.com/rss/hot",
+    # Autres sources (sites éditoriaux de bons plans, surtout high-tech / électroménager)
+    "https://www.lesnumeriques.com/rss-gooddeals.xml",
 ]
 
 # Pages « enseigne » de Dealabs : chaque enseigne a son propre flux, ce qui évite de
@@ -35,7 +37,8 @@ MERCHANT_GROUPS = [
     "carrefour", "auchan", "cdiscount", "leclerc", "intermarche", "monoprix", "lidl", "action",
     "kiabi", "fnac", "darty", "boulanger", "ikea", "leroy-merlin", "la-redoute", "decathlon",
     "zalando", "king-jouet", "la-grande-recre", "orchestra", "sephora", "yves-rocher", "amazon",
-    "cora", "but", "conforama", "maisons-du-monde", "jouets-et-jeux", "puericulture",
+    "cora", "but", "conforama", "maisons-du-monde", "jeux-jouets", "puericulture",
+    "joueclub", "joue-club", "gifi", "carrefour-market", "auchan-drive",
 ]
 FEEDS += [f"https://www.dealabs.com/rss/groupe/{g}" for g in MERCHANT_GROUPS]
 
@@ -48,6 +51,10 @@ SEEN_FILE = Path(__file__).with_name("seen.json")
 MIN_PERCENT = 50                # remise minimum (%)
 MIN_CASHBACK = 40               # cagnotte fidélité minimum (%)
 MAX_PER_RUN = 15                # max de messages par passage (anti-spam)
+
+# --- Enseignes prioritaires : seuil de remise plus bas + marqueur ⭐ dans le message ---
+PRIORITY_MERCHANTS = ["carrefour", "auchan", "joueclub", "jouéclub", "joué club", "joue club"]
+PRIORITY_MIN_PERCENT = 30
 
 # --- Mode achat-revente (Amazon) -------------------------------------------------
 # Estimation GROSSIÈRE : on suppose que le « prix habituel » cité dans l'offre est le prix
@@ -147,6 +154,7 @@ CAT_RE = {name: word_re(ws) for name, ws in CATEGORIES.items()}
 FOOD_RE = word_re(FOOD_EXCLUDE)
 NONPROD_RE = word_re(NON_PRODUCT_EXCLUDE)
 FOREIGN_RE = word_re(FOREIGN_OR_DIGITAL_EXCLUDE)
+PRIORITY_RE = word_re(PRIORITY_MERCHANTS)
 
 NUM = r"(\d{1,4}(?:[ .]\d{3})*(?:[.,]\d{1,2})?)"
 PRICE_RE = re.compile(NUM + r"\s?(?:€|eur)", re.I)
@@ -192,7 +200,7 @@ def merchant_info(entry):
     return (name or "").strip(), (price or "").strip()
 
 
-def analyse_offer(text, price_hint=""):
+def analyse_offer(text, price_hint="", min_pct=None):
     """Retourne (raisons, pct_max, prix_actuel, ancien_prix, profit_estimé)."""
     t = UP_TO_RE.sub(" ", text)
     reasons, best = [], 0
@@ -223,7 +231,7 @@ def analyse_offer(text, price_hint=""):
             profit = est
             reasons.append(f"profit estimé ~{est:.0f} € (ROI {roi:.0f} %)")
 
-    if best >= MIN_PERCENT:
+    if best >= (min_pct or MIN_PERCENT):
         reasons.append(f"-{best} %")
     if SECOND_RE.search(t):
         reasons.append("remise sur le 2e article")
@@ -374,13 +382,17 @@ def run_once(dry=False):
 
             verdict = None
             if not is_excluded(text, merchant):
-                offer, pct, price, old, profit = analyse_offer(text, price_hint=f"{mprice} {title}")
+                priority = bool(PRIORITY_RE.search(text))
+                offer, pct, price, old, profit = analyse_offer(
+                    text, price_hint=f"{mprice} {title}",
+                    min_pct=PRIORITY_MIN_PERCENT if priority else None)
                 if price is not None and not (MIN_BUY_PRICE <= price <= MAX_BUY_PRICE):
                     offer = None
                 cat = detect_category(text)
                 if offer and (cat or not ONLY_LISTED_CATEGORIES):
                     verdict = ((profit or 0) + pct * 0.2, uid, tkey, build_message(
-                        title, e.get("link", ""), offer, cat or "📦 autre", merchant, price, old))
+                        title, e.get("link", ""), offer, ("⭐ " if priority else "") + (cat or "📦 autre"),
+                        merchant, price, old))
             if verdict:
                 candidates.append(verdict)
                 queued.update({uid, tkey})
