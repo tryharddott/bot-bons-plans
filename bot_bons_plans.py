@@ -56,18 +56,24 @@ MAX_PER_RUN = 15                # max de messages par passage (anti-spam)
 PRIORITY_MERCHANTS = ["carrefour", "auchan", "joueclub", "jouéclub", "joué club", "joue club"]
 PRIORITY_MIN_PERCENT = 30
 
-# --- Mode achat-revente (Amazon) -------------------------------------------------
-# Estimation GROSSIÈRE : on suppose que le « prix habituel » cité dans l'offre est le prix
-# de référence, et que tu revends à RESALE_FACTOR x ce prix. À toujours vérifier sur
-# Amazon / Keepa avant d'acheter.
+# --- Mode achat-revente (Amazon, FBM) --------------------------------------------
+# Estimation GROSSIÈRE. Prix de revente supposé = prix habituel de l'offre x RESALE_FACTOR
+# (ou, à défaut, prix déduit de la remise annoncée). À toujours vérifier sur Amazon / Keepa.
 RESALE_MODE = True
-RESALE_FACTOR = 0.85            # prix de revente = prix habituel x 0,85
-AMAZON_FEE_RATE = 0.15          # commission Amazon (8 à 15 % selon la catégorie)
-FIXED_COSTS = 4.0               # frais FBA + préparation + envoi, en € par article
+RESALE_FACTOR = 0.90            # revente = prix de référence x 0,90
+AMAZON_FEE_RATE = 0.15          # commission Amazon
+TAX_RATE = 0.10                 # charges sociales et fiscales, calculées sur le prix de vente
+PACKAGING_COST = 2.0            # emballage par article (€)
+SHIPPING_COST = 8.5             # frais d'envoi moyens par article (€)
+FIXED_COSTS = PACKAGING_COST + SHIPPING_COST
 MIN_PROFIT = 5.0                # profit net estimé minimum (€)
 MIN_ROI = 25                    # retour sur investissement minimum (%)
-MIN_BUY_PRICE = 5.0             # ignore les articles moins chers que ça (€)
-MAX_BUY_PRICE = 300.0           # ignore les articles plus chers que ça (budget, €)
+MIN_BUY_PRICE = 5.0             # prix d'achat minimum (€)
+MAX_BUY_PRICE = 100.0           # prix d'achat maximum (€)
+
+# Produits de marque : True = n'envoie que les offres où une marque connue (liste BRANDS)
+# apparaît ; False = envoie tout, en marquant 🔖 quand une marque connue est détectée.
+REQUIRE_KNOWN_BRAND = False
 
 # True  = uniquement tes catégories listées ci-dessous
 # False = tout ce qui n'est pas alimentaire (catégorie « autre » incluse)
@@ -135,6 +141,29 @@ FOREIGN_OR_DIGITAL_EXCLUDE = [
 
 FOREIGN_MERCHANTS = {"aliexpress", "temu", "shein", "walmart", "banggood", "gearbest", "ebay.com"}
 
+HEAVY_EXCLUDE = [
+    "téléviseur", "tv", "réfrigérateur", "frigo", "congélateur", "lave-linge", "sèche-linge",
+    "cuisinière", "canapé", "armoire", "commode", "matelas", "sommier", "vélo", "trottinette",
+    "tondeuse", "barbecue", "trampoline", "tapis de course", "table de ping-pong", "meuble",
+    "bibliothèque", "étagère de rangement", "piscine", "spa gonflable", "lit superposé",
+]
+
+BRANDS = [
+    "lego", "playmobil", "barbie", "hot wheels", "nerf", "fisher-price", "vtech", "smoby", "mattel",
+    "schleich", "ravensburger", "clementoni", "hasbro", "bruder", "simba", "hape", "ecoiffier",
+    "tonies", "kapla", "mega bloks", "play-doh", "furby", "monopoly", "dobble", "asmodee",
+    "tefal", "moulinex", "rowenta", "krups", "philips", "russell hobbs", "magimix", "kitchenaid",
+    "ninja", "seb", "delonghi", "de'longhi", "bosch", "siemens", "braun", "dyson", "calor",
+    "babyliss", "remington", "oral-b", "xiaomi", "kärcher", "karcher", "black+decker", "bissell",
+    "domo", "lagrange", "klarstein", "cecotec", "proscenic", "beurer", "medisana", "sanitas",
+    "ikea", "brabantia", "joseph joseph", "tupperware", "lock&lock", "wmf", "zwilling", "le creuset",
+    "bic", "stabilo", "clairefontaine", "oxford", "pilot", "staedtler", "faber-castell", "maped",
+    "hp", "canon", "epson", "brother", "casio", "texas instruments", "paper mate", "uniball",
+    "tommee tippee", "chicco", "babymoov", "avent", "nuk", "mam", "cybex", "maxi-cosi",
+    "dim", "playtex", "triumph", "sloggi", "chantelle", "petit bateau", "lacoste", "levi's",
+    "tommy hilfiger", "calvin klein", "nike", "adidas", "puma", "reebok", "new balance",
+]
+
 EN_STOPWORDS = {"the", "and", "with", "for", "free", "off", "get", "your", "from", "sale",
                 "deal", "buy", "save", "shipping", "only"}
 
@@ -155,6 +184,8 @@ FOOD_RE = word_re(FOOD_EXCLUDE)
 NONPROD_RE = word_re(NON_PRODUCT_EXCLUDE)
 FOREIGN_RE = word_re(FOREIGN_OR_DIGITAL_EXCLUDE)
 PRIORITY_RE = word_re(PRIORITY_MERCHANTS)
+HEAVY_RE = word_re(HEAVY_EXCLUDE)
+BRAND_RE = word_re(BRANDS)
 
 NUM = r"(\d{1,4}(?:[ .]\d{3})*(?:[.,]\d{1,2})?)"
 PRICE_RE = re.compile(NUM + r"\s?(?:€|eur)", re.I)
@@ -223,13 +254,16 @@ def analyse_offer(text, price_hint="", min_pct=None):
         old_price = None  # incohérent : on ne l'affiche pas
 
     profit = None
-    if RESALE_MODE and old_price and new_price:
-        resale = old_price * RESALE_FACTOR
-        est = resale * (1 - AMAZON_FEE_RATE) - FIXED_COSTS - new_price
+    ref_price = old_price
+    if not ref_price and new_price and 30 <= best <= 90:
+        ref_price = new_price / (1 - best / 100)  # prix de référence déduit de la remise annoncée
+    if RESALE_MODE and ref_price and new_price:
+        resale = ref_price * RESALE_FACTOR
+        est = resale * (1 - AMAZON_FEE_RATE - TAX_RATE) - FIXED_COSTS - new_price
         roi = est / new_price * 100
         if est >= MIN_PROFIT and roi >= MIN_ROI:
             profit = est
-            reasons.append(f"profit estimé ~{est:.0f} € (ROI {roi:.0f} %)")
+            reasons.append(f"profit estimé ~{est:.0f} € (ROI {roi:.0f} %, revente x{resale / new_price:.1f})")
 
     if best >= (min_pct or MIN_PERCENT):
         reasons.append(f"-{best} %")
@@ -238,6 +272,8 @@ def analyse_offer(text, price_hint="", min_pct=None):
     cb = [int(g) for m in CASHBACK_RE.finditer(t) for g in m.groups() if g and g.isdigit()]
     if cb and max(cb) >= MIN_CASHBACK:
         reasons.append(f"{max(cb)} % en cagnotte fidélité")
+    if RESALE_MODE and ref_price and new_price and profit is None:
+        reasons = []  # prix connus mais marge insuffisante : on ne l'envoie pas
     return (" + ".join(reasons) or None), best, new_price, old_price, profit
 
 
@@ -251,7 +287,7 @@ def detect_category(text):
 def is_excluded(text, merchant):
     if merchant and any(f in merchant.lower() for f in FOREIGN_MERCHANTS):
         return True
-    if FOOD_RE.search(text) or NONPROD_RE.search(text) or FOREIGN_RE.search(text):
+    if FOOD_RE.search(text) or NONPROD_RE.search(text) or FOREIGN_RE.search(text) or HEAVY_RE.search(text):
         return True
     words = re.findall(r"[a-z']+", text.lower())
     return sum(w in EN_STOPWORDS for w in words) >= 3
@@ -389,9 +425,13 @@ def run_once(dry=False):
                 if price is not None and not (MIN_BUY_PRICE <= price <= MAX_BUY_PRICE):
                     offer = None
                 cat = detect_category(text)
+                brand = BRAND_RE.search(text)
+                if REQUIRE_KNOWN_BRAND and not brand:
+                    offer = None
                 if offer and (cat or not ONLY_LISTED_CATEGORIES):
                     verdict = ((profit or 0) + pct * 0.2, uid, tkey, build_message(
-                        title, e.get("link", ""), offer, ("⭐ " if priority else "") + (cat or "📦 autre"),
+                        title, e.get("link", ""), offer, ("⭐ " if priority else "") + (cat or "📦 autre")
+                        + (f" • 🔖 {brand.group(0).title()}" if brand else ""),
                         merchant, price, old))
             if verdict:
                 candidates.append(verdict)
