@@ -70,6 +70,9 @@ MIN_PROFIT = 5.0                # profit net estimé minimum (€)
 MIN_ROI = 25                    # retour sur investissement minimum (%)
 MIN_BUY_PRICE = 5.0             # prix d'achat minimum (€)
 MAX_BUY_PRICE = 100.0           # prix d'achat maximum (€)
+# True = en mode revente, une offre dont le prix n'a pas pu être lu est écartée
+# (sinon elle passerait sur la seule base de la remise, sans calcul de marge).
+REQUIRE_PRICES = True
 
 # Produits de marque : True = n'envoie que les offres où une marque connue (liste BRANDS)
 # apparaît ; False = envoie tout, en marquant 🔖 quand une marque connue est détectée.
@@ -272,8 +275,11 @@ def analyse_offer(text, price_hint="", min_pct=None):
     cb = [int(g) for m in CASHBACK_RE.finditer(t) for g in m.groups() if g and g.isdigit()]
     if cb and max(cb) >= MIN_CASHBACK:
         reasons.append(f"{max(cb)} % en cagnotte fidélité")
-    if RESALE_MODE and ref_price and new_price and profit is None:
-        reasons = []  # prix connus mais marge insuffisante : on ne l'envoie pas
+    if RESALE_MODE:
+        if ref_price and new_price and profit is None:
+            reasons = []  # prix connus mais marge insuffisante : on ne l'envoie pas
+        elif REQUIRE_PRICES and not (ref_price and new_price):
+            reasons = []  # prix illisibles : impossible de vérifier la marge
     return (" + ".join(reasons) or None), best, new_price, old_price, profit
 
 
